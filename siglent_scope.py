@@ -309,7 +309,13 @@ class Scope:
             if points > 0:
                 self.inst.write(f"WFSU SP,0,NP,{points},FP,0")
             self.inst.write(f"{channel}:WF? DAT2")
-            raw = self.inst.read_raw()
+
+            old_chunk_size = self.inst.chunk_size
+            try:
+                self.inst.chunk_size = 4 * 1024 * 1024
+                raw = self.inst.read_raw()
+            finally:
+                self.inst.chunk_size = old_chunk_size
 
         # IEEE-488.2 definite-length block: ...#<n><n-digit length><data>
         hash_i = raw.find(b"#")
@@ -319,6 +325,11 @@ class Scope:
         nbytes = int(raw[hash_i + 2:hash_i + 2 + ndig])
         start = hash_i + 2 + ndig
         data = raw[start:start + nbytes]
+        if len(data) != nbytes:
+            raise RuntimeError(
+                f"Incomplete waveform: expected {nbytes} bytes, "
+                f"received {len(data)} bytes"
+            )
         codes = struct.unpack(f"{len(data)}b", data)  # signed int8
 
         scale = vdiv / CODES_PER_DIV
@@ -749,7 +760,7 @@ function inv(ch){post(ch+':INVS '+(S.channels[ch]&&S.channels[ch].invert?'OFF':'
 async function pollMeas(){try{var d=await (await fetch('/measure')).json();var h='';
  for(var ch in d){h+='<div class=ch><b>'+ch+'</b> ';
   for(var p in d[ch]){var v=d[ch][p];h+=p+'='+(v==null?'--':(+v).toPrecision(4))+' '}h+='</div>'}
- document.getElementById('meas').innerHTML=h}catch(e){}setTimeout(pollMeas,1500)}
+ document.getElementById('meas').innerHTML=h}catch(e){}setTimeout(pollMeas,5000)}
 
 var cursorSrc='C1';
 function setIf(id,v){var e=document.getElementById(id);if(!e||v==null)return;
@@ -760,9 +771,9 @@ async function pollCursor1(){try{var d=await (await fetch('/cursor?src='+cursorS
  setUs('crx1',d.x1);setUs('crx2',d.x2);setIf('cry1',d.y1);setIf('cry2',d.y2);
  var tt=d.dt==null?'--':engT(d.dt),ff=eng(d.freq),vv=d.dv==null?'--':(+d.dv).toPrecision(4)+'V';
  document.getElementById('crrd').innerHTML='&Delta;T='+tt+'&nbsp; 1/&Delta;T='+ff+'Hz&nbsp; &Delta;V='+vv}catch(e){}}
-function pollCursor(){pollCursor1();setTimeout(pollCursor,1500)}
+async function pollCursor(){await pollCursor1();setTimeout(pollCursor,5000);}
 
-build();refresh();pollMeas();pollCursor();setInterval(refresh,5000);
+build();refresh();pollMeas();pollCursor();setInterval(refresh,10000);
 </script>
 </body></html>"""
 
@@ -809,6 +820,12 @@ def cmd_serve(args) -> int:
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        def handle(self):
+            try:
+                super().handle()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                # Browser closed the connection during a request or reload.
+                self.close_connection = True
 
         def log_message(self, *a):
             pass
